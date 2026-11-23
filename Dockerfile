@@ -1,4 +1,4 @@
-FROM ghcr.io/astral-sh/uv:0.10.2 AS uv
+FROM ghcr.io/astral-sh/uv:0.13.9 AS uv
 
 # Node 22 (>= 22.12) builds the Astro frontend. Astro's outDir is ../src/obu_course_planner/static,
 # relative to frontend/, so the built site lands in this stage's /app/src tree.

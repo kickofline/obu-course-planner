@@ -98,100 +98,107 @@ index 0000000..f3a4342
 +    outcome
 +}
 diff --git a/examples/solver_smoke.rs b/examples/solver_smoke.rs
-index c8839f8..3825277 100644
+index 8ea1c2c..e434a95 100644
 --- a/examples/solver_smoke.rs
 +++ b/examples/solver_smoke.rs
-@@ -38,7 +38,7 @@ async fn main() -> Result<()> {
+@@ -39,7 +39,7 @@ async fn main() -> Result<()> {
      let under_attack: Url = UNDER_ATTACK.parse()?;
  
      // The managed page's HTML and sitekey, loaded as the profile's browser.
--    let client = Transport::read(Path::new(PROFILE))?.client(None)?;
-+    let client = Transport::read(Path::new(PROFILE))?.client(None, None)?;
+-    let client = Transport::read(Path::new(PROFILE))?.client(None, None)?;
++    let client = Transport::read(Path::new(PROFILE))?.client(None, None, None)?;
      let html = cfsolve::http::navigate(&client, &managed).await?.html;
      let sitekey = html
          .split("data-sitekey=\"")
-@@ -171,7 +171,7 @@ async fn main() -> Result<()> {
+@@ -172,7 +172,7 @@ async fn main() -> Result<()> {
  
  /// Loads `url` the way a caller of `clear_fetched` would: as the profile's browser.
  async fn fetch(url: &Url) -> Result<FetchedPage> {
--    let client = Transport::read(Path::new(PROFILE))?.client(None)?;
-+    let client = Transport::read(Path::new(PROFILE))?.client(None, None)?;
+-    let client = Transport::read(Path::new(PROFILE))?.client(None, None)?;
++    let client = Transport::read(Path::new(PROFILE))?.client(None, None, None)?;
      let document = cfsolve::http::navigate(&client, url).await?;
      let set_cookies = client
          .cookies(&document.url)
 diff --git a/examples/tls_echo.rs b/examples/tls_echo.rs
-index 29dd797..f5d2720 100644
+index b9271ca..3f29e6e 100644
 --- a/examples/tls_echo.rs
 +++ b/examples/tls_echo.rs
 @@ -18,7 +18,7 @@ async fn main() -> Result<()> {
      let url = args
          .next()
          .unwrap_or_else(|| "https://tls.peet.ws/api/all".to_owned());
--    let browser = Transport::read(Path::new(&path))?.client(None)?;
-+    let browser = Transport::read(Path::new(&path))?.client(None, None)?;
+-    let browser = Transport::read(Path::new(&path))?.client(None, None)?;
++    let browser = Transport::read(Path::new(&path))?.client(None, None, None)?;
      // Opened the way the solver opens an embedding page.
-     let document = navigate(&browser, &Url::parse(&url)?).await?;
+     let document = http::navigate(&browser, &Url::parse(&url)?).await?;
      print!("{}", document.html);
 diff --git a/src/bin/capture-proxy/main.rs b/src/bin/capture-proxy/main.rs
-index 90cff09..8575fb3 100644
+index 2b2f194..712bbee 100644
 --- a/src/bin/capture-proxy/main.rs
 +++ b/src/bin/capture-proxy/main.rs
-@@ -49,7 +49,7 @@ fn main() -> Result<()> {
+@@ -50,7 +50,7 @@ fn main() -> Result<()> {
      let runtime = Builder::new_multi_thread().enable_all().build()?;
      let result = runtime.block_on(async {
          // Use the same upstream proxy for forwarded requests and tunnels.
--        let client = transport.client(arguments.upstream_proxy.as_deref())?;
-+        let client = transport.client(arguments.upstream_proxy.as_deref(), None)?;
+-        let client = transport.client(arguments.upstream_proxy.as_deref(), None)?;
++        let client = transport.client(arguments.upstream_proxy.as_deref(), None, None)?;
          CaptureProxy::try_new(config, client, ca)?.run().await
      });
      // Exit without waiting for an extraction still in progress.
 diff --git a/src/capture/proxy/tests.rs b/src/capture/proxy/tests.rs
-index 6f9b78c..6a6fe80 100644
+index 6a6fe80..3148d81 100644
 --- a/src/capture/proxy/tests.rs
 +++ b/src/capture/proxy/tests.rs
 @@ -46,7 +46,7 @@ impl Loopback {
      async fn start(mitm_hosts: Vec<String>) -> Self {
          let profile = Path::new("profiles/safari-26-ios.json");
          let transport = Transport::read(profile).unwrap();
--        let client = transport.client(None).unwrap();
-+        let client = transport.client(None, None).unwrap();
+-        let client = transport.client(None, None).unwrap();
++        let client = transport.client(None, None, None).unwrap();
          let config = Config {
              listen: "127.0.0.1:0".parse().unwrap(),
              mitm_hosts,
 diff --git a/src/fingerprint.rs b/src/fingerprint.rs
-index 5719488..27d572b 100644
+index ee3a472..e7837f5 100644
 --- a/src/fingerprint.rs
 +++ b/src/fingerprint.rs
-@@ -79,7 +79,7 @@ impl Transport {
+@@ -78,12 +78,13 @@ impl Transport {
+         })
      }
  
-     /// Creates a client with this transport, optionally using `proxy`.
--    pub fn client(&self, proxy: Option<&str>) -> Result<BrowserClient> {
-+    pub fn client(&self, proxy: Option<&str>, gate: Option<wreq::NetworkGate>) -> Result<BrowserClient> {
+-    /// Creates a client with this transport, optionally using `proxy` and trusting only the PEM
+-    /// certificate `trusted_root`.
++    /// Creates a client with this transport, optionally using `proxy`, trusting only the PEM
++    /// certificate `trusted_root`, and pacing every network request through `gate`.
+     pub fn client(
+         &self,
+         proxy: Option<&str>,
+         trusted_root: Option<&[u8]>,
++        gate: Option<wreq::NetworkGate>,
+     ) -> Result<BrowserClient> {
          BrowserClient::try_new(
              self.profile,
-             self.platform,
-@@ -88,6 +88,7 @@ impl Transport {
-             self.requests.clone(),
+@@ -94,6 +95,7 @@ impl Transport {
              self.engine,
              proxy,
+             trusted_root,
 +            gate,
          )
      }
  }
 diff --git a/src/http/client.rs b/src/http/client.rs
-index 2c6545f..47cee6c 100644
+index 2609066..c8e4a85 100644
 --- a/src/http/client.rs
 +++ b/src/http/client.rs
-@@ -73,6 +73,7 @@ impl BrowserClient {
-         requests: Requests,
+@@ -77,6 +77,7 @@ impl BrowserClient {
          engine: Engine,
          proxy: Option<&str>,
+         trusted_root: Option<&[u8]>,
 +        gate: Option<wreq::NetworkGate>,
      ) -> Result<Self> {
          use wreq::IntoEmulation;
  
-@@ -109,6 +110,8 @@ impl BrowserClient {
+@@ -113,6 +114,8 @@ impl BrowserClient {
              .default_headers(headers)
              .cookie_provider(Arc::clone(&jar))
              .redirect(Policy::limited(5))
@@ -201,12 +208,12 @@ index 2c6545f..47cee6c 100644
          if let Some(proxy) = proxy {
              builder = builder.proxy(Proxy::all(proxy)?);
 diff --git a/src/lib.rs b/src/lib.rs
-index 6545568..5ebe5de 100644
+index 767b8fb..17ad0b6 100644
 --- a/src/lib.rs
 +++ b/src/lib.rs
-@@ -45,6 +45,7 @@ mod error;
- mod listing;
+@@ -46,6 +46,7 @@ mod listing;
  mod performance_clock;
+ mod profiling;
  mod random_id;
 +pub mod refresh;
  mod resource_timing;
@@ -214,7 +221,7 @@ index 6545568..5ebe5de 100644
  mod solver;
 diff --git a/src/refresh.rs b/src/refresh.rs
 new file mode 100644
-index 0000000..db8b9eb
+index 0000000..77ff703
 --- /dev/null
 +++ b/src/refresh.rs
 @@ -0,0 +1,69 @@
@@ -242,7 +249,7 @@ index 0000000..db8b9eb
 +    pub fn refresh_session<'a>(&'a self, options: &'a Options, interval: Duration,
 +                              request_limit: u64, hosts: Vec<String>) -> Result<RefreshSession<'a>> {
 +        let gate = NetworkGate::new(interval, request_limit, hosts)?;
-+        let client = self.transport.client(options.proxy.as_deref(), Some(gate.clone()))?;
++        let client = self.transport.client(options.proxy.as_deref(), options.trusted_root.as_deref(), Some(gate.clone()))?;
 +        Ok(RefreshSession { browser: self, options, client, gate, previous: None, clearance_attempted: false })
 +    }
 +}
@@ -399,18 +406,31 @@ index 0000000..c8b9eae
 +    assert_eq!(origin.join().unwrap()[0].head.lines().next().unwrap(), "GET / HTTP/1.1");
 +}
 diff --git a/src/solver.rs b/src/solver.rs
-index b4a5e48..34edbdc 100644
+index 81c91ec..d59fdc4 100644
 --- a/src/solver.rs
 +++ b/src/solver.rs
-@@ -203,7 +203,7 @@ impl Browser {
+@@ -205,7 +205,7 @@ impl Browser {
  
      fn client(&self, options: &Options) -> Result<BrowserClient, Error> {
          self.transport
--            .client(options.proxy.as_deref())
-+            .client(options.proxy.as_deref(), None)
+-            .client(options.proxy.as_deref(), options.trusted_root.as_deref())
++            .client(options.proxy.as_deref(), options.trusted_root.as_deref(), None)
              .map_err(Error::Config)
      }
  }
+diff --git a/src/stage2/benchmark.rs b/src/stage2/benchmark.rs
+index b6c73ec..299df24 100644
+--- a/src/stage2/benchmark.rs
++++ b/src/stage2/benchmark.rs
+@@ -173,7 +173,7 @@ pub(crate) fn recognize(probe: &ProbeView<'_>) -> Option<Fields> {
+     let sources: Vec<String> = strings
+         .iter()
+         .filter(|text| text.contains("WebAssembly"))
+-        .filter_map(|source| crate::deobfuscate(source.clone()).ok())
++        .filter_map(|source| crate::deobfuscate::deobfuscate(source.clone()).ok())
+         .map(|deobfuscated| deobfuscated.text)
+         .collect();
+     let parsed = sources
 diff --git a/vendor/wreq/Cargo.toml b/vendor/wreq/Cargo.toml
 index 780eb28..c5e951b 100644
 --- a/vendor/wreq/Cargo.toml
@@ -551,7 +571,7 @@ index e96b389..1b738f8 100644
  mod sync;
 diff --git a/vendor/wreq/src/network_gate.rs b/vendor/wreq/src/network_gate.rs
 new file mode 100644
-index 0000000..8187bb3
+index 0000000..b3464ee
 --- /dev/null
 +++ b/vendor/wreq/src/network_gate.rs
 @@ -0,0 +1,49 @@
