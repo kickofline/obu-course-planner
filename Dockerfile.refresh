@@ -6,8 +6,8 @@ FROM rust:1.98.0-bookworm@sha256:82150a52ec202c1b14d7817e14516c392bb7f5cfebd88f1
 RUN apt-get update && apt-get install -y --no-install-recommends \
     cmake clang libclang-dev pkg-config ca-certificates patch \
     && rm -rf /var/lib/apt/lists/*
-ADD --checksum=sha256:137aec48e02f5dbe193353bbdf7aba7ebea0a8175e06be6602239dc418e1b613 \
-    https://codeload.github.com/chris124567/cfsolve/tar.gz/06d58d64f1f2292e77341576d05b00af15d90960 /tmp/cfsolve.tar.gz
+ADD --checksum=sha256:a05e14c76f50310ddf26f01e7f75b07b32b4ad525ed8dbce08e74bc3ddff230b \
+    https://codeload.github.com/chris124567/cfsolve/tar.gz/5f60522fc5411c7dcdfb3f614a3005adbd9dab48 /tmp/cfsolve.tar.gz
 WORKDIR /work
 RUN tar -xzf /tmp/cfsolve.tar.gz --strip-components=1 -C /work && rm /tmp/cfsolve.tar.gz
 COPY deploy/cfsolve.patch /tmp/cfsolve.patch
@@ -31,7 +31,7 @@ FROM python:3.13-slim-trixie
 # A versioned tag plus this label protects the independently built worker from Coolify cleanup.
 LABEL coolify.managed="true" \
     org.opencontainers.image.source="https://github.com/kickofline/obu-course-planner" \
-    io.obu.cfsolve.revision="06d58d64f1f2292e77341576d05b00af15d90960"
+    io.obu.cfsolve.revision="5f60522fc5411c7dcdfb3f614a3005adbd9dab48"
 RUN apt-get update && apt-get upgrade -y \
     && apt-get install -y --no-install-recommends libstdc++6 ca-certificates \
     && rm -rf /var/lib/apt/lists/* \

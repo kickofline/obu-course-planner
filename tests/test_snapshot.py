@@ -118,8 +118,9 @@ def test_invalid_sequences_are_rejected_before_loading_snapshot(tmp_path, sequen
 
 def test_capture_uses_listing_pages_only_and_merges_programs(tmp_path, monkeypatch):
     choices = {name: [""] for name in fixtures.CHOICES}
-    choices.update(SEM_filt=["227"], MLLOC_filt=["", "RES", "ONL"], CLDPCR_filt=["", "CYBR"])
+    choices.update(SEM_filt=["227"], MLLOC_filt=["", "RES", "ONL"])
     monkeypatch.setattr(fixtures, "CHOICES", choices)
+    monkeypatch.setattr(fixtures, "DATALISTS", {"CLDPCR_filt": [("CYBR", "CYBR - Cybersecurity")], "CLTIME_filt": []})
     state = {"SEM_filt": "227", "MLLOC_filt": "RES"}
     log = []
     def handler(request):
@@ -131,6 +132,7 @@ def test_capture_uses_listing_pages_only_and_merges_programs(tmp_path, monkeypat
         if campus == "RES":
             rows = fixtures.course(1) if page_number is None else fixtures.course(4, number="1000.5")
             return httpx.Response(200, text=fixtures.page(state, rows, count=100 if page_number is None else 1,
+                                                          page_number=int(page_number) if page_number else 1, total_pages=2,
                                                           heading="Patterson School of Natural Sciences" if page_number is None else None))
         rows = fixtures.course(2) if campus == "ONL" else fixtures.course(1)
         return httpx.Response(200, text=fixtures.page(state, rows, count=1))

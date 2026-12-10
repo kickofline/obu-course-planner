@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 from typing import Any
+from urllib.parse import parse_qs, urlparse
 
 from bs4 import BeautifulSoup
 
@@ -10,13 +11,17 @@ from .cfsolve_transport import CfsolveSession
 
 SOURCE_URL = "https://info.obu.edu/info/p3/CLASSSCHED.php"
 FRAME_URL = SOURCE_URL + "?fromfile=PublicFrame&pubiframe=Y"
-# Every selector on the source form; all must be submitted (blank) to get an unfiltered listing.
+# Every selector and filter input on the source form; all must be submitted (blank) to get an unfiltered listing.
 SELECTS = {
     "semester": "SEM_filt", "school": "CLSCHL_filt",
-    "department": "CLDPCR_filt", "time_slot": "CLTIME_filt",
     "campus": "MLLOC_filt", "term": "MLMOD_filt",
     "course_level": "CourseLevel_filt", "course_hours": "CourseHours_filt",
 }
+DATALIST_FILTERS = {
+    "department": "CLDPCR_filt", "time_slot": "CLTIME_filt",
+}
+TEXT_FILTERS = ("CLSEQ_filt", "CLCRS_filt", "CLTLE_filt", "CLROOM_filt", "CLINST_filt")
+ALL_FILTERS = (*SELECTS.values(), *DATALIST_FILTERS.values(), *TEXT_FILTERS)
 EXPECTED_COLUMNS = ["", "Seq", "Dept", "Course", "Title", "Max", "Enrolled", "Pet", "T-Slot", "Term", "Days", "Time", "Room", "Instructor"]
 
 
@@ -27,7 +32,7 @@ def text(node: Any) -> str:
 def parse_form(html: str) -> tuple[BeautifulSoup, dict, dict]:
     soup = BeautifulSoup(html, "html.parser")
     form = soup.find("form", action="CLASSSCHED.php")
-    if form is None or soup.select_one("table.mainlist") is None:
+    if form is None or soup.select_one("div.cs-list") is None:
         raise RuntimeError("OBU did not return the public schedule form; its format or availability may have changed.")
     payload = {n["name"]: n.get("value", "") for n in form.select("input[name]")}
     options = {}
@@ -43,6 +48,21 @@ def parse_form(html: str) -> tuple[BeautifulSoup, dict, dict]:
         options[key] = [
             {"value": o.get("value", "").strip(), "label": text(o), "selected": o is selected}
             for o in choices
+        ]
+    for key, name in DATALIST_FILTERS.items():
+        field = form.find("input", attrs={"name": name})
+        if field is None:
+            raise RuntimeError(f"OBU schedule is missing the {key} filter.")
+        list_id = field.get("list")
+        datalist = form.find("datalist", id=list_id) if list_id else None
+        if datalist is None:
+            raise RuntimeError(f"OBU schedule is missing the {key} choices.")
+        current = field.get("value", "").strip()
+        payload[name] = field.get("value", "")
+        options[key] = [{"value": "", "label": "", "selected": not current}] + [
+            {"value": value, "label": text(o) or value, "selected": value == current}
+            for o in datalist.find_all("option")
+            if (value := o.get("value", "").strip())
         ]
     return soup, payload, options
 
@@ -72,20 +92,31 @@ def credit_hours(course: str) -> float | None:
 def parse_rows(soup: BeautifulSoup, courses: list[dict], school: str | None = None) -> tuple[int, str | None]:
     """Append records and attach continuation notes, including across page boundaries.
 
-    Schools appear as <h2> group headings; the current one carries over to the next page.
+    Schools appear as .cs-school group headings; the current one carries over to the next page.
     """
-    table = soup.select_one("table.mainlist")
-    if [text(h) for h in table.select("tr:first-child > th")] != EXPECTED_COLUMNS:
+    listing = soup.select_one("div.cs-list")
+    if listing is None:
+        raise RuntimeError("OBU schedule listing is missing; its format or availability may have changed.")
+    children = listing.find_all(recursive=False)
+    head = children[0] if children else None
+    if head is None or not {"cs-row", "cs-head"} <= set(head.get("class") or []):
+        raise RuntimeError("OBU schedule columns changed; refusing to return mislabelled courses.")
+    if [text(h) for h in head.find_all("div", recursive=False)] != EXPECTED_COLUMNS:
         raise RuntimeError("OBU schedule columns changed; refusing to return mislabelled courses.")
     count = 0
-    for row in table.find_all("tr"):
-        cells = row.find_all("td", recursive=False)
-        values = [text(c) for c in cells]
-        heading = row.find("h2")
-        if heading is not None:
+    for child in children[1:]:
+        classes = set(child.get("class") or [])
+        if "cs-school" in classes:
+            heading = child.select_one(".cs-school-name")
+            if heading is None or not text(heading):
+                raise RuntimeError("Unrecognized OBU schedule school heading.")
             school = text(heading)
-        elif len(values) == 14:
-            if not values[1].isdigit() or not values[2]:
+        elif "cs-dept" in classes:
+            continue
+        elif "cs-row" in classes and "cs-head" not in classes:
+            cells = child.find_all("div", recursive=False)
+            values = [text(c) for c in cells]
+            if len(values) != 14 or not values[1].isdigit() or not values[2]:
                 raise RuntimeError("Unrecognized OBU schedule course row.")
             if school is None:
                 raise RuntimeError("OBU schedule row has no school heading; refusing to guess its school.")
@@ -103,24 +134,49 @@ def parse_rows(soup: BeautifulSoup, courses: list[dict], school: str | None = No
                 "status": values[0], "status_markers": [m for m in markers if m], "notes": [],
             })
             count += 1
-        elif len(cells) == 3 and cells[-1].get("colspan") == "10":
+        elif "cs-note" in classes:
             if courses:
-                courses[-1]["notes"].append(values[-1].removeprefix("- "))
-        elif row.find(["h3", "th"]) is None and any(values):
+                note = text(child).removeprefix("- ")
+                if note:
+                    courses[-1]["notes"].append(note)
+        elif text(child):
             raise RuntimeError("Unrecognized OBU schedule row; refusing to omit possible course information.")
     return count, school
 
 
-def next_page(soup: BeautifulSoup) -> int | None:
-    # OBU assigns links in JavaScript rather than rendering anchor hrefs.
-    script = "\n".join(s.get_text() for s in soup.find_all("script"))
-    match = re.search(
-        r'if\s*\(\s*(\d+)\s*==\s*100\s*\)\s*\{[^}]*?nextlinktop[^\n]*?href\s*=\s*"CLASSSCHED\.php\?page=(\d+)&',
-        script, re.S,
-    )
+def next_page(soup: BeautifulSoup, current_page: int = 1) -> int | None:
+    top, bottom = soup.select_one("#listtopcontrol"), soup.select_one("#listbottomcontrol")
+    if top is None or bottom is None:
+        raise RuntimeError("OBU pagination format changed; cannot establish whether results are complete.")
+    pager = top.select_one(".pagination") or bottom.select_one(".pagination")
+    if pager is None:
+        if (current_page > 1 or top.find("a") is not None or bottom.find("a") is not None
+                or soup.find("a", href=re.compile(r"(?:^|[?&])page=\d+")) is not None):
+            raise RuntimeError("OBU pagination format changed; cannot establish whether results are complete.")
+        return None
+    info = pager.select_one(".pg-info")
+    match = re.fullmatch(r"Page\s+(\d+)\s+of\s+(\d+)", text(info)) if info is not None else None
     if match is None:
         raise RuntimeError("OBU pagination format changed; cannot establish whether results are complete.")
-    return int(match[2]) if int(match[1]) == 100 else None
+    page, total = int(match[1]), int(match[2])
+    current = pager.select_one(".pg-current")
+    if page != current_page or total < 1 or page > total or (current is not None and text(current) != str(page)):
+        raise RuntimeError("OBU pagination state is inconsistent; cannot establish whether results are complete.")
+    next_link = pager.find("a", title="Next page")
+    if page == total:
+        if next_link is not None:
+            raise RuntimeError("OBU pagination format changed; final page still links to a next page.")
+        return None
+    if next_link is None or not next_link.get("href"):
+        raise RuntimeError("OBU pagination format changed; missing next page link.")
+    qs = parse_qs(urlparse(next_link["href"]).query)
+    if qs.get("page") != [str(page + 1)]:
+        raise RuntimeError("OBU pagination format changed; unexpected next page target.")
+    return page + 1
+
+
+def _filters_match(selected: dict, expected: dict) -> bool:
+    return all(selected.get(name, "").strip() == expected.get(name, "").strip() for name in ALL_FILTERS)
 
 
 class ScheduleClient:
@@ -140,12 +196,11 @@ class ScheduleClient:
     def select(self, form: dict, semester: str, campus: str) -> tuple[BeautifulSoup, dict, dict]:
         """Unfiltered listing for one semester/program, built on the latest returned form."""
         payload = dict(form)
-        for name in SELECTS.values():
+        for name in ALL_FILTERS:
             payload[name] = ""
-        payload.update(task="filter", SEM_filt=semester, MLLOC_filt=campus,
-                       CLROOM_filt="", CLINST_filt="", CLSEQ_filt="")
+        payload.update(task="filter", SEM_filt=semester, MLLOC_filt=campus)
         soup, selected, options = parse_form(self.request("POST", SOURCE_URL, data=payload))
-        if any(selected[name].strip() != payload[name].strip() for name in SELECTS.values()):
+        if not _filters_match(selected, payload):
             raise RuntimeError(f"OBU did not retain semester {semester}/program {campus or 'all'}; snapshot not replaced.")
         return soup, selected, options
 
@@ -154,6 +209,7 @@ class ScheduleClient:
         courses: list[dict] = []
         identities = set()
         visited = {1}
+        current_page = 1
         school = None
         while True:
             start = len(courses)
@@ -163,12 +219,13 @@ class ScheduleClient:
                 if identity in identities:
                     raise RuntimeError("OBU repeated a course across pages; results may have changed during retrieval.")
                 identities.add(identity)
-            page = next_page(soup)
+            page = next_page(soup, current_page)
             if page is None:
                 return courses, len(visited)
             if page in visited or len(visited) >= 50:
                 raise RuntimeError("OBU pagination did not terminate within 50 pages; no partial results returned.")
             visited.add(page)
+            current_page = page
             soup, page_selected, _ = parse_form(self.request("GET", SOURCE_URL, params={"page": page, "fromfile": "PUBLICFRAME"}))
-            if any(page_selected[name].strip() != selected[name].strip() for name in SELECTS.values()):
+            if not _filters_match(page_selected, selected):
                 raise RuntimeError("OBU lost the selected filters during pagination; no mixed results returned.")

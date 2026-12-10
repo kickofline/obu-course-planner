@@ -136,7 +136,7 @@ and the wheel-bundled site and never runs a browser. The healthcheck hits `/heal
 
 Snapshot refreshes use a separate image (`Dockerfile.refresh`): Python plus a native
 [cfsolve](https://github.com/chris124567/cfsolve) helper, not a headless browser. Upstream source is
-pinned to `06d58d64f1f2292e77341576d05b00af15d90960` (upstream main, which includes PR #2's Windows fixes), downloaded
+pinned to `5f60522fc5411c7dcdfb3f614a3005adbd9dab48` (upstream main, which includes PR #2's Windows fixes), downloaded
 with a SHA-256 check, and extended by `deploy/cfsolve.patch`. Production is Linux ARM64;
 including the Windows fixes is not a claim that the native Windows helper has been runtime-tested.
 
@@ -155,7 +155,7 @@ than treating local tests or an old successful capture as a guarantee of current
 ```sh
 # Resource-bounded native build (Rust is confined to the build stage)
 docker buildx build --resource memory=4g --resource cpu-quota=100000 --load \
-  -f Dockerfile.refresh -t obu-course-planner-refresh:cfsolve-06d58d6 .
+  -f Dockerfile.refresh -t obu-course-planner-refresh:cfsolve-5f60522 .
 
 # Host config, /etc/obu-course-planner/refresh.env:
 #   OBU_PLANNER_REFRESH_IMAGE=sha256:<built image ID>
