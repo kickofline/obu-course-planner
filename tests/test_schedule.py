@@ -139,6 +139,15 @@ def client_for(handler):
     return mod.ScheduleClient(FakeSession(handler))
 
 
+def test_the_last_marked_semester_wins_like_in_a_browser():
+    html = page({"SEM_filt": "227"})
+    marked = html.replace('<option value="126"', '<option value="126" selected', 1)
+    assert marked != html
+    _, selected, options = mod.parse_form(marked)
+    assert selected["SEM_filt"] == "227"
+    assert [o["value"] for o in options["semester"] if o["selected"]] == ["227"]
+
+
 def test_school_heading_and_derived_hours_carry_across_pages():
     second = page(rows=course(2, number="1000.5"), count=1, page_number=2, total_pages=2, heading=None)
     source = client_for(lambda request: httpx.Response(200, text=second))

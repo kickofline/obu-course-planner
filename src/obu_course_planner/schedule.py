@@ -41,7 +41,9 @@ def parse_form(html: str) -> tuple[BeautifulSoup, dict, dict]:
         if select is None:
             raise RuntimeError(f"OBU schedule is missing the {key} selector.")
         choices = select.find_all("option")
-        selected = select.select_one("option[selected]") or (choices[0] if choices else None)
+        # OBU can mark both its default and the submitted semester; like a browser, the last one wins.
+        marked = select.select("option[selected]")
+        selected = marked[-1] if marked else (choices[0] if choices else None)
         if selected is None:
             raise RuntimeError(f"OBU schedule has no {key} choices.")
         payload[name] = selected.get("value", "")

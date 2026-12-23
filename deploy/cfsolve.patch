@@ -3,7 +3,7 @@ new file mode 100644
 index 0000000..f3a4342
 --- /dev/null
 +++ b/examples/obu_refresh.rs
-@@ -0,0 +1,93 @@
+@@ -0,0 +1,95 @@
 +//! JSONL transport for the Python schedule refresher; never prints tokens or cookies.
 +use std::{io::{self, BufRead, Write}, path::PathBuf, time::Duration};
 +use anyhow::{Context, Result, bail, ensure};
@@ -20,16 +20,18 @@ index 0000000..f3a4342
 +}
 +
 +// Do not leak challenge URLs, payloads or cookies through a wrapped upstream error chain.
-+fn failure(error: &anyhow::Error) -> &'static str {
++// Errors outside that chain are this example's and refresh.rs's own fixed messages.
++fn failure(error: &anyhow::Error) -> String {
 +    match error.downcast_ref::<cfsolve::Error>() {
++        None => return format!("{error}; snapshot not replaced"),
 +        Some(cfsolve::Error::Config(_)) => "Invalid native solver configuration",
 +        Some(cfsolve::Error::Network(_)) => "Network request failed; capture aborted",
 +        Some(cfsolve::Error::Unsupported(_)) => "Unsupported Cloudflare challenge; capture aborted",
 +        Some(cfsolve::Error::Rejected { .. }) => "Cloudflare rejected this session; capture aborted",
 +        Some(cfsolve::Error::Blocked { .. }) => "Upstream blocked this session; capture aborted",
 +        Some(cfsolve::Error::Challenged { .. }) => "Unexpected challenge; capture aborted",
-+        _ => "Schedule request failed or timed out; snapshot not replaced",
-+    }
++        Some(_) => "Schedule request failed; snapshot not replaced",
++    }.to_owned()
 +}
 +
 +fn main() -> Result<()> {
@@ -133,10 +135,10 @@ index b9271ca..3f29e6e 100644
      let document = http::navigate(&browser, &Url::parse(&url)?).await?;
      print!("{}", document.html);
 diff --git a/src/bin/capture-proxy/main.rs b/src/bin/capture-proxy/main.rs
-index 2b2f194..712bbee 100644
+index bda024f..0f1e638 100644
 --- a/src/bin/capture-proxy/main.rs
 +++ b/src/bin/capture-proxy/main.rs
-@@ -50,7 +50,7 @@ fn main() -> Result<()> {
+@@ -54,7 +54,7 @@ fn main() -> Result<()> {
      let runtime = Builder::new_multi_thread().enable_all().build()?;
      let result = runtime.block_on(async {
          // Use the same upstream proxy for forwarded requests and tunnels.
@@ -146,7 +148,7 @@ index 2b2f194..712bbee 100644
      });
      // Exit without waiting for an extraction still in progress.
 diff --git a/src/capture/proxy/tests.rs b/src/capture/proxy/tests.rs
-index 6a6fe80..3148d81 100644
+index 0edb125..326d99a 100644
 --- a/src/capture/proxy/tests.rs
 +++ b/src/capture/proxy/tests.rs
 @@ -46,7 +46,7 @@ impl Loopback {
@@ -406,7 +408,7 @@ index 0000000..c8b9eae
 +    assert_eq!(origin.join().unwrap()[0].head.lines().next().unwrap(), "GET / HTTP/1.1");
 +}
 diff --git a/src/solver.rs b/src/solver.rs
-index 81c91ec..d59fdc4 100644
+index 01799d8..70f7c05 100644
 --- a/src/solver.rs
 +++ b/src/solver.rs
 @@ -205,7 +205,7 @@ impl Browser {
